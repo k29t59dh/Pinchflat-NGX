@@ -33,7 +33,7 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorker do
   The ID is that of a source _record_, not a YouTube channel/playlist ID. Indexes
   the provided source, kicks off downloads for each new MediaItem, and
   reschedules the job to run again in the future. It will ALWAYS index a source
-  if it's never been indexed before or if `force` is set to `true`, but rescheduling
+  if it's never been indexed before or if `force` or `index_new` is set to `true`, but rescheduling
   is determined by the `index_frequency_minutes` field.
 
   README: Re-scheduling here works a little different than you may expect.
@@ -93,9 +93,9 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorker do
 
       _ ->
         # If the source HAS been indexed and is not meant to reschedule,
-        # perform a no-op (unless forced)
-        if args["force"] do
-          with result when is_list(result) <- perform_indexing_and_notification(source, was_forced: true) do
+        # perform a no-op (unless indexing was requested manually)
+        if args["force"] || args["index_new"] do
+          with result when is_list(result) <- perform_indexing_and_notification(source, was_forced: args["force"]) do
             :ok
           end
         else

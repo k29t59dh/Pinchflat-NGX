@@ -1215,7 +1215,13 @@ defmodule PinchflatWeb.Sources.SourceLive.IndexTableLive do
         |> Enum.join(", ")
       end
 
-    skipped = if summary.skipped > 0, do: " #{summary.skipped} skipped because Download Media is off.", else: ""
+    skipped =
+      cond do
+        summary.skipped == 0 -> ""
+        job == :index_new -> " #{summary.skipped} skipped because they are not YouTube playlists."
+        true -> " #{summary.skipped} skipped because Download Media is off."
+      end
+
     "#{label} for #{summary.sources} #{noun}: #{counts}.#{skipped}"
   end
 

@@ -657,17 +657,73 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpersTest do
       SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
     end
 
-    test "a download archive is not used if the source is not a channel" do
-      source = source_fixture(%{collection_type: :playlist})
+    test "a playlist archive skips downloaded items but does not stop at an existing video" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture",
+          last_indexed_at: now(),
+          download_media: false
+        })
+
+      downloaded = media_item_fixture(source_id: source.id, media_id: "downloaded", playlist_index: 2)
+      media_item_fixture(source_id: source.id, media_id: "pending", media_filepath: nil)
+      media_item_fixture(media_id: "other-source")
+
+      expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
+        refute :break_on_existing in opts
+        archive_file = Keyword.fetch!(opts, :download_archive)
+        assert File.read!(archive_file) == "youtube downloaded"
+        send(self(), {:playlist_archive, archive_file})
+
+        {:ok, source_attributes_return_fixture(%{playlist_index: 3})}
+      end)
+
+      assert length(SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)) == 3
+      assert_received {:playlist_archive, archive_file}
+      refute File.exists?(archive_file)
+      assert Repo.reload!(downloaded).playlist_index == 2
+      assert Repo.get_by!(MediaItem, source_id: source.id, media_id: "video1").playlist_index == 3
+    end
+
+    test "first and forced playlist indexes do not use a download archive" do
+      for {last_indexed_at, was_forced} <- [{nil, false}, {now(), true}] do
+        source =
+          source_fixture(%{
+            collection_type: :playlist,
+            original_url: "https://www.youtube.com/playlist?list=PLfixture",
+            last_indexed_at: last_indexed_at
+          })
+
+        media_item_fixture(source_id: source.id)
+
+        expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
+          refute :break_on_existing in opts
+          refute Keyword.has_key?(opts, :download_archive)
+
+          {:ok, ""}
+        end)
+
+        assert [] = SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source, was_forced: was_forced)
+      end
+    end
+
+    test "non-YouTube playlists do not use an archive" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://example.com/playlist",
+          last_indexed_at: now()
+        })
 
       expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
         refute :break_on_existing in opts
         refute Keyword.has_key?(opts, :download_archive)
 
-        {:ok, source_attributes_return_fixture()}
+        {:ok, ""}
       end)
 
-      SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
+      assert [] = SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
     end
 
     test "a download archive is not used if the source has never been indexed before" do

@@ -2322,6 +2322,21 @@ defmodule PinchflatWeb.SourceControllerTest do
     end
   end
 
+  describe "index_new" do
+    test "queues incremental indexing and redirects to the playlist", %{conn: conn} do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture"
+        })
+
+      conn = post(conn, ~p"/sources/#{source.id}/index_new")
+      assert redirected_to(conn) == ~p"/sources/#{source.id}"
+      assert [job] = all_enqueued(worker: MediaCollectionIndexingWorker)
+      assert job.args == %{"id" => source.id, "index_new" => true}
+    end
+  end
+
   describe "force_index" do
     test "forces an index", %{conn: conn} do
       source = source_fixture()

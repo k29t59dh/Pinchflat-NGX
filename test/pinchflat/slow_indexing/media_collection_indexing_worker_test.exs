@@ -87,6 +87,26 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorkerTest do
       perform_job(MediaCollectionIndexingWorker, %{id: source.id, force: true})
     end
 
+    test "Index New immediately indexes an unscheduled playlist without bypassing its archive" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture",
+          index_frequency_minutes: 0,
+          last_indexed_at: DateTime.utc_now()
+        })
+
+      expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
+        assert Keyword.has_key?(opts, :download_archive)
+        refute :break_on_existing in opts
+
+        {:ok, ""}
+      end)
+
+      assert :ok = perform_job(MediaCollectionIndexingWorker, %{id: source.id, index_new: true})
+      refute_enqueued(worker: MediaCollectionIndexingWorker, args: %{"id" => source.id})
+    end
+
     test "doesn't use a download archive if the index has been forced" do
       expect(YtDlpRunnerMock, :run, 3, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
         refute :break_on_existing in opts

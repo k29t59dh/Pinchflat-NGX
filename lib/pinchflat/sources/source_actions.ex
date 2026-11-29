@@ -1,7 +1,7 @@
 defmodule Pinchflat.Sources.SourceActions do
   @moduledoc """
   Queues a source page's background actions (Download Pending, Redownload Existing,
-  Force Index, Refresh Metadata and Sync Files on Disk) for several sources at once,
+  Index New, Force Index, Refresh Metadata and Sync Files on Disk) for several sources at once,
   and starts, pauses or stops one source's downloads.
   """
 
@@ -20,6 +20,7 @@ defmodule Pinchflat.Sources.SourceActions do
   @jobs [
     {:download_pending, "Download Pending"},
     {:redownload_existing, "Redownload Existing"},
+    {:index_new, "Index New"},
     {:force_index, "Force Index"},
     {:refresh_metadata, "Refresh Metadata"},
     {:sync_files, "Sync Files on Disk"}
@@ -63,9 +64,22 @@ defmodule Pinchflat.Sources.SourceActions do
   """
   def kickoff(:download_pending, source), do: DownloadingHelpers.retry_pending_download_tasks(source)
   def kickoff(:redownload_existing, source), do: DownloadingHelpers.kickoff_redownload_for_existing_media(source)
+
+  def kickoff(:index_new, source) do
+    if index_new_available?(source),
+      do: SlowIndexingHelpers.kickoff_indexing_task(source, %{index_new: true}),
+      else: {:error, :unsupported_source}
+  end
+
   def kickoff(:force_index, source), do: SlowIndexingHelpers.kickoff_indexing_task(source, %{force: true})
   def kickoff(:refresh_metadata, source), do: SourceMetadataStorageWorker.kickoff_with_task(source)
   def kickoff(:sync_files, source), do: FileSyncingWorker.kickoff_with_task(source)
+
+  @doc "Whether a source supports incremental playlist indexing."
+  def index_new_available?(%{collection_type: :playlist, original_url: url}),
+    do: Source.supported_youtube_url?(url)
+
+  def index_new_available?(_source), do: false
 
   @doc """
   Starts, pauses or stops one source's downloads, as Start All, Pause All and Stop All do.
@@ -109,6 +123,10 @@ defmodule Pinchflat.Sources.SourceActions do
 
   defp bulk_kickoff(action, %Source{download_media: false}) when action in [:download_pending, :redownload_existing],
     do: :skipped
+
+  defp bulk_kickoff(:index_new, source) do
+    if index_new_available?(source), do: kickoff(:index_new, source), else: :skipped
+  end
 
   defp bulk_kickoff(action, source), do: kickoff(action, source)
 

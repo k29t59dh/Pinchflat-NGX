@@ -31,7 +31,7 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
 
   The job is delayed based on the source's `index_frequency_minutes` setting unless
   one of the following is true:
-    - The `force` option is set to true
+    - The `force` or `index_new` option is set to true
     - The source has never been indexed before
     - The source has been indexed before, but the last indexing job was more than
       `index_frequency_minutes` ago
@@ -39,7 +39,7 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
   Returns {:ok, %Task{}}
   """
   def kickoff_indexing_task(%Source{} = source, job_args \\ %{}, job_opts \\ []) do
-    job_offset_seconds = if job_args[:force], do: 0, else: calculate_job_offset_seconds(source)
+    job_offset_seconds = if job_args[:force] || job_args[:index_new], do: 0, else: calculate_job_offset_seconds(source)
 
     Tasks.delete_pending_tasks_for(source, "MediaCollectionIndexingWorker", include_executing: true)
 
@@ -85,8 +85,8 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
   indexed, but this is a good thing since it'll let us pick up on any recent changes to the
   most recent media items.
 
-  We don't create a download archive for playlists (only channels), nor do we create one if
-  the indexing was forced by the user.
+  For YouTube playlists, the archive contains downloaded items and skips them without
+  stopping the crawl. Forced indexing bypasses the archive for both channels and playlists.
 
   NOTE: downloads are only enqueued if the source is set to download media. Downloads are
   also enqueued for ALL pending media items, not just the ones that were indexed in this
@@ -246,7 +246,14 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
             build_download_archive_options(source, was_forced, content_type) ++
             build_index_cutoff_options(source, content_type)
 
-        run_indexing_command(source, url, content_type, command_opts, should_use_cookies, translated_titles)
+        try do
+          run_indexing_command(source, url, content_type, command_opts, should_use_cookies, translated_titles)
+        after
+          case Keyword.get(command_opts, :download_archive) do
+            nil -> :ok
+            archive -> File.rm(archive)
+          end
+        end
       end)
 
     {successes, errors} = Enum.split_with(results, &match?({:ok, _}, &1))
@@ -469,12 +476,25 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
       |> Enum.map_join("\n", fn media_item -> "youtube #{media_item.media_id}" end)
 
     case File.write(tmpfile, archive_contents) do
-      :ok -> {:ok, tmpfile}
-      err -> err
+      :ok ->
+        {:ok, tmpfile}
+
+      err ->
+        File.rm(tmpfile)
+        err
     end
   end
 
-  # Sorting by `uploaded_at` is important because we want to re-index the most recent
+  # A playlist archive skips completed downloads regardless of their position.
+  defp get_media_items_for_download_archive(%Source{collection_type: :playlist} = source, _content_type) do
+    MediaQuery.new()
+    |> where(^MediaQuery.for_source(source))
+    |> where(^MediaQuery.downloaded())
+    |> select([mi], %{media_id: mi.media_id})
+    |> Repo.all()
+  end
+
+  # For channels, sorting by `uploaded_at` is important because we want to re-index the most recent
   # media items first but there is no guarantee of any correlation between ID and uploaded_at.
   #
   # The offset is important because we want to re-index some media items that we've
@@ -539,21 +559,28 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
 
   defp build_index_cutoff_options(_source, _content_type), do: []
 
-  # The download archive isn't useful for playlists (since those are ordered arbitrarily)
-  # and we don't want to use it if the indexing was forced by the user. In other words,
-  # only create an archive for channels that are being indexed as part of their regular
-  # indexing schedule. The first indexing pass should also not create an archive.
-  defp build_download_archive_options(%Source{collection_type: :playlist}, _was_forced, _content_type), do: []
+  # First and forced indexes are full scans. Playlists can be ordered arbitrarily,
+  # so skip downloaded IDs but never stop at the first archive match.
   defp build_download_archive_options(%Source{collection_type: :video}, _was_forced, _content_type), do: []
   defp build_download_archive_options(%Source{last_indexed_at: nil}, _was_forced, _content_type), do: []
   defp build_download_archive_options(_source, true, _content_type), do: []
 
+  defp build_download_archive_options(%Source{collection_type: :playlist} = source, _was_forced, content_type) do
+    if Source.supported_youtube_url?(source.original_url),
+      do: download_archive_options(source, content_type, []),
+      else: []
+  end
+
+  defp build_download_archive_options(source, _was_forced, content_type) do
+    download_archive_options(source, content_type, [:break_on_existing])
+  end
+
   # The archive is an optimization, so if the file can't be written we index
   # without one rather than passing a bad option to yt-dlp or failing the run.
-  defp build_download_archive_options(source, _was_forced, content_type) do
+  defp download_archive_options(source, content_type, flags) do
     case create_download_archive_file(source, content_type) do
       {:ok, archive_file} ->
-        [:break_on_existing, download_archive: archive_file]
+        flags ++ [download_archive: archive_file]
 
       {:error, err} ->
         Logger.warning("Unable to write download archive file for source ##{source.id}: #{inspect(err)}")
