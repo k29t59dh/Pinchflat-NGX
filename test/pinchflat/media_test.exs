@@ -1561,6 +1561,41 @@ defmodule Pinchflat.MediaTest do
       assert Repo.reload(media_item_2).title == different_attrs.title
     end
 
+    test "preserves a known upload date when re-indexing returns no date" do
+      source = source_fixture(%{collection_type: :playlist})
+
+      media_attrs =
+        media_attributes_return_fixture()
+        |> Phoenix.json_library().decode!()
+        |> YtDlpMedia.response_to_struct()
+
+      assert {:ok, media_item} = Media.create_media_item_from_backend_attrs(source, media_attrs)
+
+      missing_date_attrs = %YtDlpMedia{media_attrs | uploaded_at: nil, title: "Updated title"}
+
+      assert {:ok, updated_media_item} = Media.create_media_item_from_backend_attrs(source, missing_date_attrs)
+      assert updated_media_item.id == media_item.id
+      assert updated_media_item.uploaded_at == media_item.uploaded_at
+      assert updated_media_item.upload_date_index == media_item.upload_date_index
+      assert updated_media_item.title == "Updated title"
+    end
+
+    test "rejects new media with no upload date without raising an exception" do
+      source = source_fixture()
+
+      media_attrs =
+        media_attributes_return_fixture()
+        |> Phoenix.json_library().decode!()
+        |> YtDlpMedia.response_to_struct()
+
+      missing_date_attrs = %YtDlpMedia{media_attrs | uploaded_at: nil}
+
+      assert {:error, %Ecto.Changeset{valid?: false} = changeset} =
+               Media.create_media_item_from_backend_attrs(source, missing_date_attrs)
+
+      assert Keyword.has_key?(changeset.errors, :uploaded_at)
+    end
+
     test "doesn't update fields like playlist_index" do
       source = source_fixture()
 
@@ -1889,6 +1924,30 @@ defmodule Pinchflat.MediaTest do
 
       assert %Ecto.Changeset{valid?: false} = Media.change_media_item(media_item, %{title: "youtube video #123"})
       assert %Ecto.Changeset{valid?: true} = Media.change_media_item(media_item, %{title: "any other title"})
+    end
+  end
+
+  describe "upload date index with missing dates" do
+    test "rejects clearing an existing upload date without raising an exception" do
+      media_item = media_item_fixture()
+
+      assert %Ecto.Changeset{valid?: false} =
+               changeset =
+               Media.change_media_item(media_item, %{uploaded_at: nil})
+
+      assert Keyword.has_key?(changeset.errors, :uploaded_at)
+    end
+
+    test "calculates the upload date index when a previously missing date becomes known" do
+      source = source_fixture(%{collection_type: :channel})
+      media_item = media_item_fixture(%{source_id: source.id, uploaded_at: ~U[2020-01-01 12:00:00Z]})
+      media_item_without_date = %{media_item | uploaded_at: nil}
+
+      changeset =
+        Media.change_media_item(media_item_without_date, %{uploaded_at: ~U[2020-01-02 12:00:00Z]})
+
+      assert changeset.valid?
+      assert Ecto.Changeset.get_field(changeset, :upload_date_index) == 99
     end
   end
 

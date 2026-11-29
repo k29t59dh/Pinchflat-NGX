@@ -683,6 +683,7 @@ defmodule Pinchflat.Media do
       attrs
       |> Map.drop(@fields_to_drop_on_update)
       |> preserve_known_availability(media_item)
+      |> preserve_known_upload_date(media_item)
       |> preserve_translated_title(media_item)
 
     media_item
@@ -708,6 +709,13 @@ defmodule Pinchflat.Media do
   end
 
   defp preserve_known_availability(attrs, _media_item), do: attrs
+
+  # Do not discard a known upload date when the backend omits it.
+  defp preserve_known_upload_date(attrs, %{uploaded_at: uploaded_at}) when not is_nil(uploaded_at) do
+    if Map.get(attrs, :uploaded_at) == nil, do: Map.delete(attrs, :uploaded_at), else: attrs
+  end
+
+  defp preserve_known_upload_date(attrs, _media_item), do: attrs
 
   defp maybe_prevent_download_by_default(attrs, %Source{collection_type: :playlist, selection_mode: :manual}) do
     attrs = Map.put_new(attrs, :prevent_download, true)

@@ -188,7 +188,7 @@ defmodule Pinchflat.Media.MediaItem do
   defp update_upload_date_index(%{changes: changes} = changeset) when is_map_key(changes, :uploaded_at) do
     old_uploaded_at = changeset.data.uploaded_at
     new_uploaded_at = get_change(changeset, :uploaded_at)
-    upload_dates_match = DateTime.to_date(old_uploaded_at) == DateTime.to_date(new_uploaded_at)
+    upload_dates_match = upload_date(old_uploaded_at) == upload_date(new_uploaded_at)
 
     if upload_dates_match do
       changeset
@@ -201,7 +201,10 @@ defmodule Pinchflat.Media.MediaItem do
   # we don't need to recalculate the index.
   defp update_upload_date_index(changeset), do: changeset
 
-  defp do_update_upload_date_index(%{changes: changes} = changeset) when is_map_key(changes, :uploaded_at) do
+  defp upload_date(nil), do: nil
+  defp upload_date(datetime), do: DateTime.to_date(datetime)
+
+  defp do_update_upload_date_index(%{changes: %{uploaded_at: %DateTime{} = uploaded_at}} = changeset) do
     source = source_for_upload_date_index(changeset)
     # Channels should count down from 99, playlists should count up from 0
     # This reflects the fact that channels prepend new videos to the top of the list
@@ -213,7 +216,7 @@ defmodule Pinchflat.Media.MediaItem do
     put_change(
       changeset,
       :upload_date_index,
-      next_upload_date_index(source, changes.uploaded_at, aggregator, default_index, change_direction)
+      next_upload_date_index(source, uploaded_at, aggregator, default_index, change_direction)
     )
   end
 
