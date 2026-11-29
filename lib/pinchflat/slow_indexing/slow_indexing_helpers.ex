@@ -17,6 +17,7 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
   alias Pinchflat.Media.MediaItem
   alias Pinchflat.YtDlp.MediaCollection
   alias Pinchflat.Utils.FilesystemUtils
+  alias Pinchflat.Downloading.DownloadError
   alias Pinchflat.Downloading.DownloadingHelpers
   alias Pinchflat.SlowIndexing.FileFollowerServer
   alias Pinchflat.Downloading.DownloadOptionBuilder
@@ -31,7 +32,7 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
 
   The job is delayed based on the source's `index_frequency_minutes` setting unless
   one of the following is true:
-    - The `force` or `index_new` option is set to true
+    - The `force` or `update_index` option is set to true
     - The source has never been indexed before
     - The source has been indexed before, but the last indexing job was more than
       `index_frequency_minutes` ago
@@ -39,7 +40,8 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
   Returns {:ok, %Task{}}
   """
   def kickoff_indexing_task(%Source{} = source, job_args \\ %{}, job_opts \\ []) do
-    job_offset_seconds = if job_args[:force] || job_args[:index_new], do: 0, else: calculate_job_offset_seconds(source)
+    job_offset_seconds =
+      if job_args[:force] || job_args[:update_index], do: 0, else: calculate_job_offset_seconds(source)
 
     Tasks.delete_pending_tasks_for(source, "MediaCollectionIndexingWorker", include_executing: true)
 
@@ -85,8 +87,10 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
   indexed, but this is a good thing since it'll let us pick up on any recent changes to the
   most recent media items.
 
-  For YouTube playlists, the archive contains downloaded items and skips them without
-  stopping the crawl. Forced indexing bypasses the archive for both channels and playlists.
+  For repeat YouTube playlist indexes, a flat listing identifies unavailable placeholders
+  and determines whether any full extraction is necessary. The archive skips completed
+  downloads and confirmed rights/region blocks without stopping the crawl. A failed flat
+  listing falls back to the downloaded-item archive. Forced indexing bypasses both steps.
 
   NOTE: downloads are only enqueued if the source is set to download media. Downloads are
   also enqueued for ALL pending media items, not just the ones that were indexed in this
@@ -247,7 +251,7 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
             build_index_cutoff_options(source, content_type)
 
         try do
-          run_indexing_command(source, url, content_type, command_opts, should_use_cookies, translated_titles)
+          run_collection_indexing(source, url, content_type, command_opts, should_use_cookies, translated_titles)
         after
           case Keyword.get(command_opts, :download_archive) do
             nil -> :ok
@@ -283,6 +287,106 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpers do
       DownloadOptionBuilder.build_youtube_options_for(source) ++
       build_dateafter_options(source)
   end
+
+  defp run_collection_indexing(source, url, content_type, command_opts, should_use_cookies, translated_titles) do
+    case prepare_playlist_index(source, url, command_opts, should_use_cookies) do
+      :up_to_date ->
+        {:ok, []}
+
+      {:index, command_opts} ->
+        run_indexing_command(source, url, content_type, command_opts, should_use_cookies, translated_titles)
+    end
+  end
+
+  defp prepare_playlist_index(%Source{collection_type: :playlist} = source, url, command_opts, use_cookies) do
+    archive = Keyword.get(command_opts, :download_archive)
+
+    if archive do
+      listing_opts = DownloadOptionBuilder.build_youtube_options_for(source)
+
+      with {:ok, contents} <- File.read(archive),
+           {:ok, entries} <- MediaCollection.get_flat_playlist_entries(url, listing_opts, use_cookies: use_cookies) do
+        downloaded_ids =
+          contents
+          |> String.split("\n", trim: true)
+          |> Enum.map(&String.trim_leading(&1, "youtube "))
+          |> MapSet.new()
+
+        blocked_ids = MapSet.new(confirmed_blocked_playlist_ids(source))
+
+        {skipped, remaining} =
+          Enum.split_with(entries, fn entry ->
+            id = entry["id"]
+            MapSet.member?(downloaded_ids, id) or MapSet.member?(blocked_ids, id) or unavailable_placeholder?(entry)
+          end)
+
+        Logger.info(
+          "playlist_index_plan source_id=#{source.id} listed=#{length(entries)} " <>
+            "skipped=#{length(skipped)} remaining=#{length(remaining)}"
+        )
+
+        if remaining == [] do
+          :up_to_date
+        else
+          remaining_ids = MapSet.new(remaining, & &1["id"])
+
+          archive_contents =
+            skipped
+            |> Enum.map(& &1["id"])
+            |> MapSet.new()
+            |> MapSet.difference(remaining_ids)
+            |> MapSet.union(downloaded_ids)
+            |> Enum.sort()
+            |> Enum.map_join("\n", &"youtube #{&1}")
+
+          case File.write(archive, archive_contents) do
+            :ok ->
+              {:index, command_opts}
+
+            {:error, reason} ->
+              Logger.warning("Unable to update playlist archive for source ##{source.id}: #{inspect(reason)}")
+              {:index, Enum.reject(command_opts, &match?({:download_archive, _}, &1))}
+          end
+        end
+      else
+        error ->
+          Logger.warning("Flat playlist listing failed for source ##{source.id}: #{inspect(error)}")
+          {:index, command_opts}
+      end
+    else
+      {:index, command_opts}
+    end
+  end
+
+  defp prepare_playlist_index(_source, _url, command_opts, _use_cookies), do: {:index, command_opts}
+
+  # These explicit placeholders are reevaluated on every listing; missing metadata
+  # alone is not a reason to exclude a potentially accessible video.
+  defp unavailable_placeholder?(entry) do
+    entry["title"] in ["[Private video]", "[Deleted video]"] and
+      is_nil(entry["channel_id"]) and is_nil(entry["duration"])
+  end
+
+  defp confirmed_blocked_playlist_ids(source) do
+    MediaQuery.new()
+    |> where(^MediaQuery.for_source(source))
+    |> where([mi], mi.prevent_download == true and mi.download_prevented_reason == :error)
+    |> where([mi], mi.error_type == :permanent and is_nil(mi.media_filepath))
+    |> select([mi], {mi.media_id, mi.last_error})
+    |> Repo.all()
+    |> Enum.filter(fn {_id, message} -> confirmed_rights_or_region_block?(message) end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp confirmed_rights_or_region_block?(message) when is_binary(message) do
+    not DownloadError.cookie_recoverable?(message) and
+      Enum.any?(String.split(message, "\n"), fn line ->
+        String.starts_with?(line, "ERROR:") and
+          String.contains?(line, ["blocked due to the claimed content", "not available in your country"])
+      end)
+  end
+
+  defp confirmed_rights_or_region_block?(_message), do: false
 
   defp run_indexing_command(source, url, content_type, command_opts, should_use_cookies, translated_titles) do
     {:ok, pid} = FileFollowerServer.start_link()

@@ -1218,7 +1218,7 @@ defmodule PinchflatWeb.Sources.SourceLive.IndexTableLive do
     skipped =
       cond do
         summary.skipped == 0 -> ""
-        job == :index_new -> " #{summary.skipped} skipped because they are not YouTube playlists."
+        job == :update_index -> " #{summary.skipped} skipped because they are not YouTube playlists."
         true -> " #{summary.skipped} skipped because Download Media is off."
       end
 

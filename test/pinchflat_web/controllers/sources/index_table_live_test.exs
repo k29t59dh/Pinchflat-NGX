@@ -1385,7 +1385,7 @@ defmodule PinchflatWeb.Sources.SourceLive.IndexTableLiveTest do
       assert empty_card =~ "Force Index"
     end
 
-    test "Index New is offered for YouTube playlists but not channels", %{conn: conn} do
+    test "Update Index is offered for YouTube playlists but not channels", %{conn: conn} do
       playlist =
         source_fixture(%{
           collection_type: :playlist,
@@ -1396,8 +1396,8 @@ defmodule PinchflatWeb.Sources.SourceLive.IndexTableLiveTest do
       session = Map.put(create_session(), "initial_view_mode", "grid")
       {:ok, view, _html} = live_isolated(conn, IndexTableLive, session: session)
 
-      assert has_element?(view, ~s(#source-card-#{playlist.id} button[phx-value-action="index_new"]))
-      refute has_element?(view, ~s(#source-card-#{channel.id} button[phx-value-action="index_new"]))
+      assert has_element?(view, ~s(#source-card-#{playlist.id} button[phx-value-action="update_index"]))
+      refute has_element?(view, ~s(#source-card-#{channel.id} button[phx-value-action="update_index"]))
       assert has_element?(view, ~s(#source-card-#{playlist.id} button[phx-value-action="force_index"]))
     end
 

@@ -1825,7 +1825,7 @@ defmodule PinchflatWeb.Sources.SourceHTML do
   defp source_jobs(assigns) do
     for {job, label} <- Pinchflat.Sources.SourceActions.jobs(),
         job != :download_pending or assigns.pending_count > 0,
-        job != :index_new or Pinchflat.Sources.SourceActions.index_new_available?(assigns.source),
+        job != :update_index or Pinchflat.Sources.SourceActions.update_index_available?(assigns.source),
         do: {job, label, source_job_unavailable(job, assigns)}
   end
 
@@ -1838,7 +1838,7 @@ defmodule PinchflatWeb.Sources.SourceHTML do
 
   defp source_action_path(source, :download_pending), do: ~p"/sources/#{source.id}/force_download_pending"
   defp source_action_path(source, :redownload_existing), do: ~p"/sources/#{source.id}/force_redownload"
-  defp source_action_path(source, :index_new), do: ~p"/sources/#{source.id}/index_new"
+  defp source_action_path(source, :update_index), do: ~p"/sources/#{source.id}/update_index"
   defp source_action_path(source, :force_index), do: ~p"/sources/#{source.id}/force_index"
   defp source_action_path(source, :refresh_metadata), do: ~p"/sources/#{source.id}/force_metadata_refresh"
   defp source_action_path(source, :sync_files), do: ~p"/sources/#{source.id}/sync_files_on_disk"

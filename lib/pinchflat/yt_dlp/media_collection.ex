@@ -78,6 +78,61 @@ defmodule Pinchflat.YtDlp.MediaCollection do
   end
 
   @doc """
+  Fetches a complete, lightweight playlist listing for incremental indexing.
+
+  An incomplete or ambiguous listing must not be used to declare an index
+  up to date. The caller falls back to normal archive-based indexing on error.
+  """
+  def get_flat_playlist_entries(url, command_opts, runner_opts) do
+    output_template = "%(.{id,title,duration,channel_id,playlist_index,playlist_count})j"
+    output_filepath = FilesystemUtils.generate_metadata_tmpfile(:json)
+    runner_opts = Keyword.put(runner_opts, :output_filepath, output_filepath)
+
+    try do
+      case backend_runner().run(
+             url,
+             :get_flat_playlist_entries,
+             [:flat_playlist, :simulate, :skip_download] ++ command_opts,
+             output_template,
+             runner_opts
+           ) do
+        {:ok, output} -> parse_flat_playlist_entries(output)
+        error -> error
+      end
+    after
+      File.rm(output_filepath)
+    end
+  end
+
+  defp parse_flat_playlist_entries(output) do
+    entries =
+      output
+      |> String.split("\n", trim: true)
+      |> Enum.map(fn line -> Phoenix.json_library().decode(line) end)
+
+    if entries != [] and Enum.all?(entries, &valid_flat_playlist_entry?/1) do
+      entries = Enum.map(entries, fn {:ok, entry} -> entry end)
+      count = length(entries)
+      positions = entries |> Enum.map(& &1["playlist_index"]) |> Enum.sort()
+
+      if positions == Enum.to_list(1..count) and Enum.all?(entries, &(&1["playlist_count"] == count)) do
+        {:ok, entries}
+      else
+        {:error, :incomplete_flat_playlist}
+      end
+    else
+      {:error, :invalid_flat_playlist}
+    end
+  end
+
+  defp valid_flat_playlist_entry?({:ok, %{"id" => id, "playlist_index" => position}})
+       when is_binary(id) and is_integer(position) and position > 0 do
+    Regex.match?(~r/^[A-Za-z0-9_-]+$/, id)
+  end
+
+  defp valid_flat_playlist_entry?(_entry), do: false
+
+  @doc """
   Gets a source's ID and name from its URL.
 
   yt-dlp does not _really_ have source-specific functions that return what

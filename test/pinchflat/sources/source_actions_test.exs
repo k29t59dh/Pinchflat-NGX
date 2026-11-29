@@ -44,7 +44,7 @@ defmodule Pinchflat.Sources.SourceActionsTest do
       assert length(all_enqueued(worker: FileSyncingWorker)) == 2
     end
 
-    test "Index New queues playlists immediately and skips other sources" do
+    test "Update Index queues playlists immediately and skips other sources" do
       playlist =
         source_fixture(%{
           collection_type: :playlist,
@@ -55,9 +55,9 @@ defmodule Pinchflat.Sources.SourceActionsTest do
 
       channel = source_fixture()
 
-      assert {:ok, %{queued: 1, skipped: 1}} = SourceActions.run(:index_new, ids([playlist, channel]))
+      assert {:ok, %{queued: 1, skipped: 1}} = SourceActions.run(:update_index, ids([playlist, channel]))
       assert [job] = all_enqueued(worker: MediaCollectionIndexingWorker)
-      assert job.args == %{"id" => playlist.id, "index_new" => true}
+      assert job.args == %{"id" => playlist.id, "update_index" => true}
       assert_in_delta DateTime.diff(job.scheduled_at, DateTime.utc_now(), :second), 0, 2
     end
 

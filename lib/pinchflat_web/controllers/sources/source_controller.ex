@@ -719,13 +719,13 @@ defmodule PinchflatWeb.Sources.SourceController do
     )
   end
 
-  def index_new(conn, %{"source_id" => id} = params) do
+  def update_index(conn, %{"source_id" => id} = params) do
     wrap_forced_action(
       conn,
       params,
       id,
       "Index enqueued.",
-      &SourceActions.kickoff(:index_new, &1)
+      &SourceActions.kickoff(:update_index, &1)
     )
   end
 

@@ -87,7 +87,7 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorkerTest do
       perform_job(MediaCollectionIndexingWorker, %{id: source.id, force: true})
     end
 
-    test "Index New immediately indexes an unscheduled playlist without bypassing its archive" do
+    test "Update Index immediately indexes an unscheduled playlist without bypassing its archive" do
       source =
         source_fixture(%{
           collection_type: :playlist,
@@ -96,6 +96,11 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorkerTest do
           last_indexed_at: DateTime.utc_now()
         })
 
+      expect(YtDlpRunnerMock, :run, fn _url, :get_flat_playlist_entries, opts, _ot, _addl_opts ->
+        assert :flat_playlist in opts
+        {:error, "Listing unavailable", 1}
+      end)
+
       expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
         assert Keyword.has_key?(opts, :download_archive)
         refute :break_on_existing in opts
@@ -103,7 +108,7 @@ defmodule Pinchflat.SlowIndexing.MediaCollectionIndexingWorkerTest do
         {:ok, ""}
       end)
 
-      assert :ok = perform_job(MediaCollectionIndexingWorker, %{id: source.id, index_new: true})
+      assert :ok = perform_job(MediaCollectionIndexingWorker, %{id: source.id, update_index: true})
       refute_enqueued(worker: MediaCollectionIndexingWorker, args: %{"id" => source.id})
     end
 

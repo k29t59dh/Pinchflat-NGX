@@ -663,17 +663,34 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpersTest do
           collection_type: :playlist,
           original_url: "https://www.youtube.com/playlist?list=PLfixture",
           last_indexed_at: now(),
-          download_media: false
+          download_media: false,
+          cookie_behaviour: :all_operations
         })
 
       downloaded = media_item_fixture(source_id: source.id, media_id: "downloaded", playlist_index: 2)
       media_item_fixture(source_id: source.id, media_id: "pending", media_filepath: nil)
       media_item_fixture(media_id: "other-source")
 
+      expect(YtDlpRunnerMock, :run, fn _url, :get_flat_playlist_entries, opts, _ot, addl_opts ->
+        assert :flat_playlist in opts
+        assert addl_opts[:use_cookies]
+
+        {:ok,
+         flat_playlist_fixture([
+           %{id: "pending", title: "Pending"},
+           %{id: "downloaded", title: "Downloaded"},
+           %{id: "video1", title: "New video"},
+           %{id: "private", title: "[Private video]"},
+           %{id: "deleted", title: "[Deleted video]"},
+           %{id: "other-source", title: "Other source"},
+           %{id: "unknown", title: nil}
+         ])}
+      end)
+
       expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
         refute :break_on_existing in opts
         archive_file = Keyword.fetch!(opts, :download_archive)
-        assert File.read!(archive_file) == "youtube downloaded"
+        assert File.read!(archive_file) == "youtube deleted\nyoutube downloaded\nyoutube private"
         send(self(), {:playlist_archive, archive_file})
 
         {:ok, source_attributes_return_fixture(%{playlist_index: 3})}
@@ -684,6 +701,116 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpersTest do
       refute File.exists?(archive_file)
       assert Repo.reload!(downloaded).playlist_index == 2
       assert Repo.get_by!(MediaItem, source_id: source.id, media_id: "video1").playlist_index == 3
+    end
+
+    test "an up-to-date playlist skips full extraction and still completes indexing" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture",
+          last_indexed_at: now_minus(60, :minutes)
+        })
+
+      media_item_fixture(source_id: source.id, media_id: "downloaded")
+
+      media_item_fixture(%{
+        source_id: source.id,
+        media_id: "blocked",
+        media_filepath: nil,
+        prevent_download: true,
+        download_prevented_reason: :error,
+        error_type: :permanent,
+        last_error: "ERROR: Video unavailable. It was blocked due to the claimed content by a rights holder."
+      })
+
+      expect(YtDlpRunnerMock, :run, fn _url, :get_flat_playlist_entries, _opts, _ot, addl_opts ->
+        send(self(), {:flat_file, addl_opts[:output_filepath]})
+
+        {:ok,
+         flat_playlist_fixture([
+           %{id: "downloaded", title: "Downloaded"},
+           %{id: "blocked", title: "Blocked"},
+           %{id: "private", title: "[Private video]"},
+           %{id: "deleted", title: "[Deleted video]"}
+         ])}
+      end)
+
+      assert [] = SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
+      assert DateTime.compare(Repo.reload!(source).last_indexed_at, source.last_indexed_at) == :gt
+      assert_received {:flat_file, filepath}
+      refute File.exists?(filepath)
+    end
+
+    test "authentication, ambiguous, transient and manual errors are not added to the playlist archive" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture",
+          last_indexed_at: now(),
+          download_media: false
+        })
+
+      for {id, reason, error_type, error} <- [
+            {"auth", :error, :permanent, "ERROR: Sign in to confirm your age"},
+            {"ambiguous", :error, :permanent, "ERROR: Video unavailable"},
+            {"region", :error, :permanent, "ERROR: Video unavailable. It is not available in your country."},
+            {"transient", :error, :transient, "ERROR: Video unavailable. It is not available in your country."},
+            {"manual", :manual, :permanent, "ERROR: Video unavailable. It is not available in your country."}
+          ] do
+        media_item_fixture(%{
+          source_id: source.id,
+          media_id: id,
+          media_filepath: nil,
+          prevent_download: true,
+          download_prevented_reason: reason,
+          error_type: error_type,
+          last_error: error
+        })
+      end
+
+      expect(YtDlpRunnerMock, :run, fn _url, :get_flat_playlist_entries, _opts, _ot, _addl_opts ->
+        {:ok,
+         flat_playlist_fixture([
+           %{id: "auth", title: "Age restricted"},
+           %{id: "ambiguous", title: nil},
+           %{id: "region", title: "Geographically blocked"},
+           %{id: "transient", title: "Temporary failure"},
+           %{id: "manual", title: "Manually prevented"},
+           %{id: "restored", title: "Previously private"},
+           %{id: "ordinary", title: "[Private video]", channel_id: "UCfixture", duration: 123}
+         ])}
+      end)
+
+      expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
+        assert File.read!(Keyword.fetch!(opts, :download_archive)) == "youtube region"
+        {:ok, ""}
+      end)
+
+      assert [] = SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
+    end
+
+    test "an incomplete or failed flat listing falls back to the downloaded-only archive" do
+      source =
+        source_fixture(%{
+          collection_type: :playlist,
+          original_url: "https://www.youtube.com/playlist?list=PLfixture",
+          last_indexed_at: now()
+        })
+
+      media_item_fixture(source_id: source.id, media_id: "downloaded")
+
+      incomplete = flat_playlist_fixture([%{id: "downloaded", title: "Downloaded", playlist_count: 2}])
+
+      for result <- [{:error, "Network failure", 1}, {:ok, incomplete}, {:ok, ""}, {:ok, "invalid JSON"}] do
+        expect(YtDlpRunnerMock, :run, fn _url, :get_flat_playlist_entries, _opts, _ot, _addl_opts -> result end)
+
+        expect(YtDlpRunnerMock, :run, fn _url, :get_media_attributes_for_collection, opts, _ot, _addl_opts ->
+          assert File.read!(Keyword.fetch!(opts, :download_archive)) == "youtube downloaded"
+          {:ok, ""}
+        end)
+
+        assert [] = SlowIndexingHelpers.index_and_enqueue_download_for_media_items(source)
+      end
     end
 
     test "first and forced playlist indexes do not use a download archive" do
@@ -1600,6 +1727,16 @@ defmodule Pinchflat.SlowIndexing.SlowIndexingHelpersTest do
     titles
     |> Enum.map_join("\n", fn {media_id, title} ->
       Phoenix.json_library().encode!(%{id: media_id, title: title})
+    end)
+  end
+
+  defp flat_playlist_fixture(entries) do
+    entries
+    |> Enum.with_index(1)
+    |> Enum.map_join("\n", fn {entry, index} ->
+      %{playlist_index: index, playlist_count: length(entries)}
+      |> Map.merge(entry)
+      |> Phoenix.json_library().encode!()
     end)
   end
 end
