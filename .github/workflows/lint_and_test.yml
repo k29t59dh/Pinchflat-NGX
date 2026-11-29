@@ -6,7 +6,7 @@ on:
   # read. A PR can only restore caches from its own runs, its base branch and
   # the default branch.
   push:
-    branches: [master, dev]
+    branches: [master, dev, custom]
   workflow_dispatch:
 
 # Cancel in-progress runs for the same branch/PR
